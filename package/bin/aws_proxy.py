@@ -22,6 +22,7 @@ turned the proxy on, has ruled out.
 """
 from __future__ import annotations
 
+import logging
 import urllib.parse
 
 # Proxy tab type -> URL scheme, without and with remote DNS.
@@ -50,8 +51,8 @@ def _is_true(value):
 
 
 def _enabled(settings):
-    """proxy_enabled as True/False. A stanza without it counts as enabled
-    (splunktaucclib's get_proxy() drops the key), so it is checked in full."""
+    """proxy_enabled as True/False. A stanza without it counts as enabled, so
+    the rest of it is checked in full."""
     if "proxy_enabled" not in settings:
         return True
     value = settings["proxy_enabled"]
@@ -102,6 +103,48 @@ def proxy_url(settings):
                                    urllib.parse.quote(password, safe=""), netloc)
     scheme = SCHEMES[proxy_type][1 if _is_true(settings.get("proxy_rdns")) else 0]
     return "{}://{}".format(scheme, netloc)
+
+
+def read_proxy_settings(session_key, app, conf_name, logger=None):
+    """The Proxy tab's [proxy] stanza, read with solnlib's conf_manager.get_proxy_dict.
+
+    The password comes back decrypted and proxy_enabled is kept (get_proxy_dict
+    drops only `disabled` and the eai keys), so proxy_url() can tell "off" from
+    anything else. Every failure raises ProxySettingsError: get_proxy_dict
+    raises ConfManagerException when the conf cannot be fetched (missing, an
+    ACL that hides it, splunkd failing the request) and
+    ConfStanzaNotExistException when the stanza cannot be read (missing, or a
+    password placeholder with no stored secret). Neither means "never
+    configured": the add-on ships [proxy] in default/ with Enable empty, which
+    is what never configured looks like.
+
+    No proxy_port / proxy_host arguments to get_proxy_dict: it would check them
+    whatever Enable says, and the stanza as shipped (Enable and port empty)
+    would then be refused instead of going direct. proxy_url() checks them
+    once Enable is known.
+    """
+    from solnlib import conf_manager  # here, so host tests can import this module without solnlib
+
+    try:
+        settings = conf_manager.get_proxy_dict(
+            logger or logging.getLogger(__name__), session_key, app, conf_name)
+    except Exception as e:
+        raise ProxySettingsError("cannot read the [proxy] stanza of {}.conf ({})".format(
+            conf_name, _failure(e))) from e
+    if not isinstance(settings, dict):
+        raise ProxySettingsError("cannot read the [proxy] stanza of {}.conf (got {})".format(
+            conf_name, type(settings).__name__))
+    return settings
+
+
+def _failure(e):
+    """'Type: message' for a read failure, with the error get_proxy_dict
+    replaced (it raises its own exception inside the handler, without `from`)."""
+    text = "{}: {}".format(type(e).__name__, e)
+    cause = e.__cause__ or e.__context__
+    if cause is not None:
+        text += " <- {}: {}".format(type(cause).__name__, cause)
+    return text
 
 
 def botocore_proxies(settings):

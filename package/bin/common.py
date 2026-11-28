@@ -14,6 +14,7 @@ import boto3
 from collections import OrderedDict
 from aws_endpoint import endpoint_url
 from aws_proxy import ProxySettingsError, botocore_proxies, describe as describe_proxy
+from aws_proxy import read_proxy_settings as read_proxy_dict
 from botocore_socks import BotocoreSocksError, enable_socks
 
 APP = "TA-aws-trusted-advisor"
@@ -222,7 +223,8 @@ REGION = "us-east-1"
 
 
 def read_proxy_settings(session_key):
-    """The Proxy tab's [proxy] stanza, password decrypted.
+    """The Proxy tab's [proxy] stanza, password decrypted, through solnlib's
+    conf_manager.get_proxy_dict (aws_proxy.read_proxy_settings).
 
     Raises ProxySettingsError whenever the stanza cannot be read. The add-on
     ships [proxy] in default/ta_aws_trusted_advisor_settings.conf (Enable
@@ -232,17 +234,7 @@ def read_proxy_settings(session_key):
     are unknown, and calling AWS direct could bypass a proxy that is switched
     on. aws_proxy.botocore_proxies then decides between proxy and direct.
     """
-    from solnlib import conf_manager  # here, so tests can import this module without solnlib
-
-    try:
-        cfm = conf_manager.ConfManager(
-            session_key, APP,
-            realm="__REST_CREDENTIAL__#{}#configs/conf-{}".format(APP, SETTINGS_CONF),
-        )
-        return cfm.get_conf(SETTINGS_CONF).get("proxy")
-    except Exception as e:
-        raise ProxySettingsError("cannot read the [proxy] stanza of {}.conf ({}: {})".format(
-            SETTINGS_CONF, type(e).__name__, e)) from e
+    return read_proxy_dict(session_key, APP, SETTINGS_CONF)
 
 
 def aws_config(session_key, info=None):
