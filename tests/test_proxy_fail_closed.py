@@ -18,6 +18,10 @@ these:
                     secret: the settings cannot be decrypted, so they cannot
                     be read
   half_credentials  Enable on, the auth proxy, a user name and no password
+  stanza_disabled   Enable on, a working proxy, and the stanza disabled
+                    (disabled = 1). get_proxy_dict reads the stanza whatever
+                    that flag says, so the proxy is used: not refused, and
+                    never direct
   as_shipped        every field as default/ta_aws_trusted_advisor_settings.conf
                     ships it (never configured): goes direct and collects. This
                     is also the positive control for the "no call" readers.
@@ -72,6 +76,7 @@ PHASES = {
                    "AKIAFAILCLOSEDUNREAD", "cannot read the [proxy] stanza"),
     "half_credentials": (_on(proxy_port="3129", proxy_username="e2euser"),
                          "AKIAFAILCLOSEDHALF01", "user name but no password"),
+    "stanza_disabled": (_on(), "AKIAFAILCLOSEDDISABL", None),
     "as_shipped": (dict(AS_SHIPPED), "AKIAFAILCLOSEDSHIPPD", None),
 }
 REFUSING = [name for name, (_, _, reason) in PHASES.items() if reason]
@@ -164,6 +169,9 @@ def _run_phase(splunk, name):
     # the placeholder undecryptable.
     splunk.request("DELETE", f"{PASSWORDS}/" + urllib.parse.quote(f"{PROXY_REALM}:proxy:", safe=""))
     _write_stanza(splunk, stanza)
+    if name == "stanza_disabled":
+        st, body = splunk.request("POST", f"{SETTINGS_CONF}/disable")
+        assert st == 200, f"disable [proxy] -> {st}: {body[:300]}"
     out = {"realms": _proxy_realms(splunk), "log_from": len(proxy_log())}
     input_name = f"aaa_fc_{name}"  # sorts first: getchecks uses the first input
     st, body = splunk.request("POST", HANDLER, data={
@@ -187,6 +195,8 @@ def _run_phase(splunk, name):
     finally:
         splunk.request("POST", f"{INPUTS}/{input_name}/disable")
         splunk.request("DELETE", f"{HANDLER}/{input_name}")
+        if name == "stanza_disabled":
+            splunk.request("POST", f"{SETTINGS_CONF}/enable")
     out["proxy_log"] = [r for r in proxy_log()[out["log_from"]:] if "mockaws" in r.get("url", "")]
     out["calls"] = _calls(key)
     out["input_name"] = input_name
@@ -201,8 +211,10 @@ def phases(splunk):
             st, body = splunk.request("POST", f"{ENDPOINTS}/{stanza}", data={"endpoint_url": HTTPS_ENDPOINT})
         assert st in (200, 201), f"endpoint override [{stanza}] -> {st}: {body[:300]}"
     try:
-        yield {"ips": {"splunk": _ip(CONTAINER)}, **{name: _run_phase(splunk, name) for name in PHASES}}
+        yield {"ips": {"splunk": _ip(CONTAINER), "proxy": _ip(PROXY_CONTAINER)},
+               **{name: _run_phase(splunk, name) for name in PHASES}}
     finally:
+        splunk.request("POST", f"{SETTINGS_CONF}/enable")
         _write_stanza(splunk, AS_SHIPPED)
         splunk.request("POST", SETTINGS, params={"output_mode": "json"},
                        data={"proxy_enabled": "0", "proxy_type": "http", "proxy_url": "", "proxy_port": "",
@@ -265,5 +277,21 @@ def test_never_configured_goes_direct(phases, splunk):
     clients = {r.get("client") for r in p["calls"]}
     assert clients == {phases["ips"]["splunk"]}, f"expected every call direct from Splunk, got {clients}"
     assert not p["refusals"], "refused although the proxy was never configured" + _diag(p)
+    g = p["getchecks"]
+    assert g["rows"] and g["calls"], f"| getchecks -> {g['status']}: {g['body'][:400]}"
+
+
+def test_disabled_stanza_is_still_read_and_uses_the_proxy(phases, splunk):
+    # get_proxy_dict drops `disabled`, so Enable decides: here on, with a
+    # working proxy. Every call goes through it, none direct, nothing refused.
+    p = phases["stanza_disabled"]
+    assert p["events"] and p["input_calls"], "the disabled-stanza phase collected nothing" + _diag(p, splunk)
+    clients = {r.get("client") for r in p["calls"]}
+    assert clients == {phases["ips"]["proxy"]}, (
+        f"expected every call from the proxy {phases['ips']['proxy']}, got {clients} "
+        f"(Splunk is {phases['ips']['splunk']})" + _diag(p))
+    assert any(r.get("method") == "CONNECT" and "mockaws:8443" in r.get("url", "") for r in p["proxy_log"]), (
+        "the proxy logged no CONNECT to the mock" + _diag(p))
+    assert not p["refusals"], "refused although the stanza was readable" + _diag(p)
     g = p["getchecks"]
     assert g["rows"] and g["calls"], f"| getchecks -> {g['status']}: {g['body'][:400]}"
