@@ -35,13 +35,12 @@ jobs:
         uses: livehybrid/deploy-splunk-app-action/splunk-versions@v1
 
   package:
-    # ubuntu-24.04 because ubuntu-latest (26.04) has no Python 3.9.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Package app
         uses: livehybrid/deploy-splunk-app-action@v1
         with:
-          python-version: "3.9"
+          check-vendored-python: require
 
   appinspect:
     name: quality-appinspect
@@ -77,7 +76,7 @@ jobs:
         uses: livehybrid/deploy-splunk-app-action/splunk-docker/free-disk@v1
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: Install UCC framework + pytest
         run: pip install --upgrade splunk-add-on-ucc-framework pytest
