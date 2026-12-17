@@ -23,9 +23,9 @@
     },
     "commonInformationModels": null,
     "license": {
-      "name": null,
-      "text": null,
-      "uri": null
+      "name": "Apache-2.0",
+      "text": "./LICENSES/Apache-2.0.txt",
+      "uri": "https://www.apache.org/licenses/LICENSE-2.0"
     },
     "privacyPolicy": {
       "name": null,
