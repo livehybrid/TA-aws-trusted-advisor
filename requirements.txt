@@ -3,7 +3,7 @@
 # Runtime libraries are in package/lib/requirements.txt (built and run on Python 3.13).
 #
 splunk-add-on-ucc-framework>=6.0.0
-splunk-appinspect>=4.4.0
+splunk-appinspect>=4.4.1
 splunktaucclib>=8.2.0
 solnlib>=5.5.0
-splunk-sdk>=3.0.1
+splunk-sdk>=3.0.2
