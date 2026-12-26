@@ -37,6 +37,11 @@ signing region and signing service from the Authorization header, and any
 X-Amz-Security-Token, are recorded, so a test can prove which credentials
 reached the wire. AssumeRole entries also record the credentials issued.
 
+Each call also records `signed_with`: the secret its SigV4 signature verifies
+with, out of the secrets the tests hand out (KNOWN_SECRETS) and those this mock
+issued with AssumeRole, or None. That proves which secret key the collector
+read back from the credential store, which the access key id alone cannot.
+
 Every recorded call also carries `client` (the address it came from: the
 proxy's container when a proxy relayed it, Splunk's when it came direct) and
 `tls` (whether it arrived on the HTTPS port) and `path` (the request target as
@@ -325,6 +330,40 @@ DATA = build_dataset()
 REQUESTS: list = []
 LOCK = threading.Lock()
 ISSUED: dict = {}      # temporary access key id -> session token
+ISSUED_SECRETS: dict = {}  # temporary access key id -> secret access key
+# Secret keys the tests give inputs and boto3 (never a real one).
+KNOWN_SECRETS = ("mock-secret-not-real", "mock-secret", "mock-default-secret")
+
+
+def _sigv4_secret(method, path, headers, body, key_id):
+    """The candidate secret that reproduces the request's SigV4 signature, or None."""
+    import hashlib
+    import hmac
+    auth = headers.get("Authorization", "")
+    if not auth.startswith("AWS4-HMAC-SHA256 "):
+        return None
+    fields = dict(p.strip().split("=", 1) for p in auth[len("AWS4-HMAC-SHA256 "):].split(",") if "=" in p)
+    scope = fields.get("Credential", "").split("/", 1)[-1]
+    signed = fields.get("SignedHeaders", "")
+    amz_date = headers.get("X-Amz-Date", "")
+    parts = urllib.parse.urlsplit(path)  # absolute-form through a plain http proxy
+    query = "&".join(sorted("{}={}".format(urllib.parse.quote(k, safe="-_.~"), urllib.parse.quote(v, safe="-_.~"))
+                            for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)))
+    canon_headers = "".join("{}:{}\n".format(h, ",".join(" ".join(v.split()) for v in headers.get_all(h) or []))
+                            for h in signed.split(";"))
+    canonical = "\n".join([method, urllib.parse.quote(parts.path or "/", safe="/~"), query, canon_headers,
+                           signed, hashlib.sha256(body).hexdigest()])
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    date, region, service = (scope.split("/") + ["", "", ""])[:3]
+    with LOCK:
+        candidates = [ISSUED_SECRETS[key_id]] if key_id in ISSUED_SECRETS else list(KNOWN_SECRETS)
+    for secret in candidates:
+        k = ("AWS4" + secret).encode()
+        for part in (date, region, service, "aws4_request"):
+            k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+        if hmac.compare_digest(hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest(), fields.get("Signature", "")):
+            return secret
+    return None
 
 
 class ApiError(Exception):
@@ -449,6 +488,7 @@ def _sts(op, p, entry):
         key = f"ASIAMOCK{n:012d}"
         token = f"mock-session-token-{n:04d}-{role}"
         ISSUED[key] = token
+        ISSUED_SECRETS[key] = f"mock-temp-secret-{n:04d}"
     entry["issued"] = {"AccessKeyId": key, "SessionToken": token, "RoleArn": arn}
     exp = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=duration)).strftime("%Y-%m-%dT%H:%M:%SZ")
     account = arn.split(":")[4] if arn.count(":") >= 5 else "000000000000"
@@ -533,6 +573,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 REQUESTS.clear()
                 ISSUED.clear()
+                ISSUED_SECRETS.clear()
             return self._json(200, {"ok": True})
 
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -572,6 +613,11 @@ class Handler(BaseHTTPRequestHandler):
                  "signing_service": signing_service, "signing_region": signing_region, "session_token": token,
                  "client": self.client_address[0], "tls": isinstance(self.connection, ssl.SSLSocket),
                  "path": self.path}
+        try:
+            entry["signed_with"] = _sigv4_secret("POST", self.path, self.headers, raw, key_id)
+        except Exception as exc:  # never let the check break the mock
+            entry["signed_with"] = None
+            entry["signature_check_error"] = repr(exc)
         with LOCK:
             REQUESTS.append(entry)
 

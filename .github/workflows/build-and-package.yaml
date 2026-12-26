@@ -201,6 +201,23 @@ jobs:
           container: ta_aws_trusted_advisor_splunk
           app: TA-aws-trusted-advisor
 
+      # Last, because it swaps the add-on under Splunk and restarts it: the
+      # latest release is installed and configured, then this build over it.
+      - name: Upgrade from the latest release
+        # Also after a red suite (like the browser tests), so one run says
+        # whether an upgrade works.
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SPLUNK_MGMT_URL: https://127.0.0.1:8089
+          SPLUNK_USER: admin
+          SPLUNK_PASSWORD: Changeme1!
+          SPLUNK_CONTAINER: ta_aws_trusted_advisor_splunk
+          MOCK_AWS_URL: http://127.0.0.1:8080
+          NEW_BUILD: stage/TA-aws-trusted-advisor
+        run: pytest tests/upgrade/upgrade_from_release.py -v -ra
+
       - name: Diagnostics on failure
         if: failure()
         working-directory: docker
