@@ -29,7 +29,8 @@ raw conf endpoints and the index.
 
 Environment: UPGRADE_FROM (a release tarball) or GITHUB_REPOSITORY and
 GITHUB_TOKEN (the latest release's tarball is downloaded); NEW_BUILD (the
-built app directory, default stage/TA-aws-trusted-advisor).
+built app directory, a copy of the shipped tarball kept apart from stage/, which is the running app;
+default build/TA-aws-trusted-advisor).
 """
 from __future__ import annotations
 
@@ -60,7 +61,7 @@ APP_DIR = f"/opt/splunk/etc/apps/{APP}"
 PROXY_CONTAINER = os.environ.get("PROXY_CONTAINER", "ta_aws_trusted_advisor_proxy")
 MOCK_URL = os.environ.get("MOCK_AWS_URL", "http://127.0.0.1:8080").rstrip("/")
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir))
-NEW_BUILD = os.path.abspath(os.environ.get("NEW_BUILD", os.path.join(ROOT, "stage", APP)))
+NEW_BUILD = os.path.abspath(os.environ.get("NEW_BUILD", os.path.join(ROOT, "build", APP)))
 INPUT = "upgrade_keys"
 KEY = "AKIAUPGRADETRUSTED01"
 SECRET = "mock-secret-not-real"  # one of the mock's KNOWN_SECRETS

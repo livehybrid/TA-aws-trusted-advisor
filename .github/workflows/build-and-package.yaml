@@ -133,6 +133,12 @@ jobs:
           rm -r stage 2>/dev/null || true
           mkdir -p stage/TA-aws-trusted-advisor
           tar -xzf "${tarballs[0]}" -C stage/TA-aws-trusted-advisor --strip-components=1
+          # A second, untouched copy for the upgrade test: stage/ is the running app
+          # (Splunk's container writes into it, and the test swaps its contents), so the
+          # build the upgrade installs must come from somewhere else.
+          rm -r build 2>/dev/null || true
+          mkdir -p build/TA-aws-trusted-advisor
+          tar -xzf "${tarballs[0]}" -C build/TA-aws-trusted-advisor --strip-components=1
           # The version the package declares, read from the tarball itself.
           v=$(tar -xzOf "${tarballs[0]}" TA-aws-trusted-advisor/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
           [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
@@ -215,7 +221,7 @@ jobs:
           SPLUNK_PASSWORD: Changeme1!
           SPLUNK_CONTAINER: ta_aws_trusted_advisor_splunk
           MOCK_AWS_URL: http://127.0.0.1:8080
-          NEW_BUILD: stage/TA-aws-trusted-advisor
+          NEW_BUILD: build/TA-aws-trusted-advisor
         run: pytest tests/upgrade/upgrade_from_release.py -v -ra
 
       - name: Diagnostics on failure
