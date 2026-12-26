@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -57,6 +58,10 @@ SECRETS = {
     "SECRET_KEY": "hygiene-secret-sentinel-Qx7Lm2Vb9Rt4",
     "PROXY_PASSWORD": "e2e-p@ss:word",
 }
+# The proxy URL carries the password percent-encoded (aws_proxy.py quotes it), so a line that
+# logs the URL holds this form and not the plain one. In a like() pattern `_` matches any one
+# character, so the `%` of the encoding is written as `_` there (see _like_text).
+ENCODED = {"PROXY_PASSWORD_ENCODED": urllib.parse.quote(SECRETS["PROXY_PASSWORD"], safe="")}
 SEARCH_INDEXES = "index=_internal OR index=_audit"
 
 
@@ -66,9 +71,14 @@ def _needle(text):
     return '"{}"."{}"'.format(text[:half].replace('"', '\\"'), text[half:].replace('"', '\\"'))
 
 
+def _like_text(text):
+    return text.replace("%", "_")
+
+
 def _hits(splunk, base, needles):
     """{label: events} for each needle found in _raw by one search over `base`."""
-    cases = ", ".join(f'like(_raw, "%".{_needle(text)}."%"), "{label}"' for label, text in needles.items())
+    cases = ", ".join(f'like(_raw, "%".{_needle(_like_text(text))}."%"), "{label}"'
+                      for label, text in needles.items())
     rows = splunk.search(f"{base} | eval hit=case({cases}) | where isnotnull(hit) | stats count by hit",
                          earliest="-4h")
     return {r["hit"]: int(r["count"]) for r in rows}
@@ -133,6 +143,7 @@ def run(splunk):
 
 
 def test_secrets_are_long_and_distinct():
+    assert ENCODED["PROXY_PASSWORD_ENCODED"] != SECRETS["PROXY_PASSWORD"], "the encoded form must differ"
     assert len(set(SECRETS.values())) == len(SECRETS)
     assert all(len(v) >= 12 for v in SECRETS.values()), "a short sentinel can match by accident"
     assert not any("%" in v or "_" in v for v in SECRETS.values()), "like() wildcards in a sentinel"
@@ -151,20 +162,21 @@ def test_log_files_hold_the_collectors_lines(run):
     assert _grep_count(ROLE_NAME, LOG_DIR) > 0, f"no line naming {ROLE_NAME} under {LOG_DIR}"
 
 
-@pytest.mark.parametrize("label", sorted(SECRETS))
+@pytest.mark.parametrize("label", sorted({**SECRETS, **ENCODED}))
 def test_secret_is_in_no_log_file(run, label):
     assert _grep_count(ROLE_NAME, LOG_DIR) > 0, "positive control"
-    assert _grep_count(SECRETS[label], LOG_DIR) == 0, f"{label} is in a file under {LOG_DIR}"
+    secret = {**SECRETS, **ENCODED}[label]
+    assert _grep_count(secret, LOG_DIR) == 0, f"{label} is in a file under {LOG_DIR}"
 
 
 def test_no_secret_is_in_the_internal_indexes(run, splunk):
-    hits = _hits(splunk, SEARCH_INDEXES, {**SECRETS, "CONTROL_ROLE": ROLE_NAME})
+    hits = _hits(splunk, SEARCH_INDEXES, {**SECRETS, **ENCODED, "CONTROL_ROLE": ROLE_NAME})
     assert hits.pop("CONTROL_ROLE", 0) > 0, "positive control: _internal holds no line naming the role"
     assert not hits, f"in _internal or _audit: {hits}"
 
 
 def test_no_secret_is_in_an_event(run, splunk):
-    hits = _hits(splunk, f"index={INDEX}", {**SECRETS, "CONTROL_CHECK": run["check_id"]})
+    hits = _hits(splunk, f"index={INDEX}", {**SECRETS, **ENCODED, "CONTROL_CHECK": run["check_id"]})
     assert hits.pop("CONTROL_CHECK", 0) > 0, "positive control: no event holds the check id"
     assert not hits, f"in an event: {hits}"
 
@@ -173,5 +185,5 @@ def test_secrets_are_not_stored_in_clear_in_the_apps_conf_files(run):
     # Read while the input and the proxy stanza are still on disk (the module's teardown removes them).
     assert _grep_count(f"aws_trusted_advisor://{INPUT}", LOCAL_DIR) > 0, "positive control: the input stanza"
     assert _grep_count(f"proxy_username = {PROXY_USER}", LOCAL_DIR) > 0, "positive control: the proxy stanza"
-    for label, secret in SECRETS.items():
+    for label, secret in {**SECRETS, **ENCODED}.items():
         assert _grep_count(secret, LOCAL_DIR) == 0, f"{label} is in clear under {LOCAL_DIR}"
