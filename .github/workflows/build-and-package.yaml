@@ -111,15 +111,33 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install UCC framework + pytest
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest
+      - name: Install pytest
+        run: pip install -r tests/requirements.txt
 
-      - name: Build add-on into stage/
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Unpack the shipped tarball into stage/
+        # The tests install the artefact the release ships (dist/*.tar.gz from the
+        # package job), not a second ucc-gen build made here. Test seams are written
+        # into local/ by the tests, over REST.
+        id: unpack
         shell: bash
         run: |
-          ucc-gen build --source package --ta-version 1.0.8
-          rm -r -f stage && mkdir -p stage
-          cp -r output/TA-aws-trusted-advisor stage/TA-aws-trusted-advisor
+          set -euo pipefail
+          tarballs=(dist/TA-aws-trusted-advisor-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          rm -r stage 2>/dev/null || true
+          mkdir -p stage/TA-aws-trusted-advisor
+          tar -xzf "${tarballs[0]}" -C stage/TA-aws-trusted-advisor --strip-components=1
+          # The version the package declares, read from the tarball itself.
+          v=$(tar -xzOf "${tarballs[0]}" TA-aws-trusted-advisor/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
+          [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "::notice::Testing ${tarballs[0]} (app.conf version $v)"
           # A throwaway TLS pair for the mock's https port: real AWS endpoints
           # are https, so tests/test_proxy.py needs the CONNECT path too.
           mkdir -p docker/mock/tls
@@ -157,6 +175,10 @@ jobs:
           SPLUNK_CONTAINER: ta_aws_trusted_advisor_splunk
           MOCK_AWS_URL: http://127.0.0.1:8080
           MOCK_AWS_URL_FROM_SPLUNK: http://mockaws:8080
+          # The version the shipped tarball declares; test_installed_version.py
+          # checks the running app reports the same string.
+          EXPECT_APP_VERSION: ${{ steps.unpack.outputs.version }}
+          APP_DIR: stage/TA-aws-trusted-advisor
         run: pytest tests/ -v -ra
 
       # Browser checks of the UCC Configuration and Inputs pages, on the same

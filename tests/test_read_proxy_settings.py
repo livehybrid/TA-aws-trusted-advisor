@@ -33,7 +33,12 @@ BIN = os.path.abspath(os.path.join(ROOT, "package", "bin"))
 APP = "TA-aws-trusted-advisor"
 CONF = "ta_aws_trusted_advisor_settings"
 REALM = f"__REST_CREDENTIAL__#{APP}#configs/conf-{CONF}"
-LIB = os.path.abspath(os.path.join(ROOT, "output", APP, "lib"))
+# The packaged app's own lib/: CI unpacks the shipped tarball into stage/<app> (APP_DIR
+# says where); a local ucc-gen build leaves it in output/<app>.
+_BUILT = os.environ.get("APP_DIR") or next(
+    (d for d in (os.path.join(ROOT, "stage", APP), os.path.join(ROOT, "output", APP)) if os.path.isdir(d)),
+    os.path.join(ROOT, "output", APP))
+LIB = os.path.abspath(os.path.join(_BUILT, "lib"))
 AS_SHIPPED = {"proxy_enabled": "", "proxy_type": "http", "proxy_url": "", "proxy_port": "",
               "proxy_username": "", "proxy_password": "", "proxy_rdns": ""}
 FAILURES = ["connect", "conf", "stanza", "decrypt", "http"]
@@ -51,7 +56,7 @@ class _World:
 def solnlib_cm():
     if not os.path.isdir(os.path.join(LIB, "solnlib")):
         if os.environ.get("CI"):
-            pytest.fail(f"no bundled solnlib at {LIB}: run `ucc-gen build` first")
+            pytest.fail(f"no bundled solnlib at {LIB}: unpack the packaged tarball into stage/ (or set APP_DIR)")
         pytest.skip(f"no bundled solnlib at {LIB} (build the add-on first)")
     sys.dont_write_bytecode = True  # never leave .pyc in the build or under package/bin
     sys.path.insert(0, LIB)
