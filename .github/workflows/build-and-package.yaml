@@ -57,6 +57,20 @@ jobs:
         with:
           check-vendored-python: require
 
+      # The action has checked out the repo and written dist/*.tar.gz by here.
+      - name: Runtime libraries are capped below the next major
+        run: python3 tests/ci/check_lib_caps.py
+
+      - name: Every input, command and REST handler carries python.required = 3.13
+        # A handler without it runs on Splunk's 3.9 and dies importing the 3.13-only
+        # libraries. Reads the tarball that ships, so the generated restmap.conf counts.
+        shell: bash
+        run: |
+          set -euo pipefail
+          tarballs=(dist/TA-aws-trusted-advisor-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          python3 tests/ci/check_python_required.py "${tarballs[0]}" TA-aws-trusted-advisor 3.13
+
   appinspect:
     name: quality-appinspect
     needs: [package, splunk-versions]
