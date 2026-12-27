@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.v.outputs.matrix }}
+      runners: ${{ steps.v.outputs.runners }}
       full: ${{ steps.f.outputs.full }}
     steps:
       - id: v
@@ -96,7 +97,10 @@ jobs:
     name: integration-test (splunk-docker ${{ matrix.splunk }})
     needs: [package, splunk-versions]
     if: github.actor != 'dependabot[bot]' && needs.splunk-versions.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    # Splunk 10.4's MongoDB refuses Linux 6.19+ (ubuntu-24.04 is on 7.0 now), so each leg runs
+    # on the runner the shared splunk-versions.json names for it. The upgrade test restarts
+    # Splunk and waits for the KV store, which never came up on the 10.4 leg here (run 52026160929).
+    runs-on: ${{ fromJSON(needs.splunk-versions.outputs.runners)[matrix.splunk] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
