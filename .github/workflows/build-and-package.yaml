@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.v.outputs.matrix }}
+      runners: ${{ steps.v.outputs.runners }}
       full: ${{ steps.f.outputs.full }}
     steps:
       - id: v
@@ -96,7 +97,10 @@ jobs:
     name: integration-test (splunk-docker ${{ matrix.splunk }})
     needs: [package, splunk-versions]
     if: github.actor != 'dependabot[bot]' && needs.splunk-versions.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    # Splunk 10.4's MongoDB refuses Linux 6.19+ (ubuntu-24.04 is on 7.0 now), so each leg runs
+    # on the runner the shared splunk-versions.json names for it. The upgrade test restarts
+    # Splunk and waits for the KV store, which never came up on the 10.4 leg here (run 52026160929).
+    runs-on: ${{ fromJSON(needs.splunk-versions.outputs.runners)[matrix.splunk] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -133,6 +137,12 @@ jobs:
           rm -r stage 2>/dev/null || true
           mkdir -p stage/TA-aws-trusted-advisor
           tar -xzf "${tarballs[0]}" -C stage/TA-aws-trusted-advisor --strip-components=1
+          # A second, untouched copy for the upgrade test: stage/ is the running app
+          # (Splunk's container writes into it, and the test swaps its contents), so the
+          # build the upgrade installs must come from somewhere else.
+          rm -r build 2>/dev/null || true
+          mkdir -p build/TA-aws-trusted-advisor
+          tar -xzf "${tarballs[0]}" -C build/TA-aws-trusted-advisor --strip-components=1
           # The version the package declares, read from the tarball itself.
           v=$(tar -xzOf "${tarballs[0]}" TA-aws-trusted-advisor/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
           [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
@@ -200,6 +210,23 @@ jobs:
         with:
           container: ta_aws_trusted_advisor_splunk
           app: TA-aws-trusted-advisor
+
+      # Last, because it swaps the add-on under Splunk and restarts it: the
+      # latest release is installed and configured, then this build over it.
+      - name: Upgrade from the latest release
+        # Also after a red suite (like the browser tests), so one run says
+        # whether an upgrade works.
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SPLUNK_MGMT_URL: https://127.0.0.1:8089
+          SPLUNK_USER: admin
+          SPLUNK_PASSWORD: Changeme1!
+          SPLUNK_CONTAINER: ta_aws_trusted_advisor_splunk
+          MOCK_AWS_URL: http://127.0.0.1:8080
+          NEW_BUILD: build/TA-aws-trusted-advisor
+        run: pytest tests/upgrade/upgrade_from_release.py -v -ra
 
       - name: Diagnostics on failure
         if: failure()
