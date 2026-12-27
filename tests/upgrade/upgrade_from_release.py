@@ -46,6 +46,8 @@ import urllib.request
 
 import pytest
 
+import release_skip
+
 from conftest import CONTAINER
 
 APP = "TA-aws-trusted-advisor"
@@ -244,6 +246,7 @@ def _conf(splunk, path):
 
 @pytest.fixture(scope="module")
 def upgrade(splunk):
+    release_skip.skip_if_build_is_release()  # this build IS the latest release: nothing to upgrade from
     assert os.path.isfile(os.path.join(NEW_BUILD, "default", "app.conf")), f"no build at {NEW_BUILD}"
     work = tempfile.mkdtemp(prefix="upgrade_")
     release_dir = _extract(_release_tarball(work), work)
