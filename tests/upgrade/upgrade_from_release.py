@@ -15,6 +15,11 @@ restarts it twice.
   3. Install this build the same way and restart. Tick Enable on the Proxy
      tab's stanza (nothing else, so the stored password stays the release's)
      and let the same input run again.
+  4. Run `| getchecks` (the search command that lists the Trusted Advisor
+     checks) from the add-on's app and from the Search app, and the shipped
+     "Trusted Advisor Checks Lookup Populator" search, which writes the
+     trusted_advisor_checks lookup the dashboards read. The release ran
+     `| getchecks` once too, with the proxy off, as the control.
 
 The new code must then use everything the release left: the input's stored
 secret key (the mock recovers which secret each call was signed with, so a
@@ -64,6 +69,7 @@ PROXY_CONTAINER = os.environ.get("PROXY_CONTAINER", "ta_aws_trusted_advisor_prox
 MOCK_URL = os.environ.get("MOCK_AWS_URL", "http://127.0.0.1:8080").rstrip("/")
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir))
 NEW_BUILD = os.path.abspath(os.environ.get("NEW_BUILD", os.path.join(ROOT, "build", APP)))
+POPULATOR = f"{NS}/saved/searches/" + urllib.parse.quote("Trusted Advisor Checks Lookup Populator", safe="")
 INPUT = "upgrade_keys"
 KEY = "AKIAUPGRADETRUSTED01"
 SECRET = "mock-secret-not-real"  # one of the mock's KNOWN_SECRETS
@@ -240,6 +246,30 @@ def _log(splunk):
     return "\n".join("  {} {}".format(h.get("source", ""), h.get("_raw", "")[:300]) for h in hits)
 
 
+def _oneshot(splunk, app, spl):
+    st, body = splunk.request("POST", f"/servicesNS/admin/{app}/search/jobs/oneshot",
+                              data={"search": spl, "output_mode": "json", "count": 0})
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        parsed = {}
+    return st, parsed.get("results", []), parsed.get("messages", body[:600])
+
+
+def _getchecks(splunk, app, spl="| getchecks"):
+    """Run a search that calls getchecks; its rows, messages and the AWS calls it made
+    (from the mock's log, which getchecks never consults)."""
+    calls_from, log_from = len(_calls()), len(proxy_log())
+    st, rows, messages = _oneshot(splunk, app, spl)
+    time.sleep(3)
+    return {"status": st, "rows": rows, "messages": messages, "calls": _calls()[calls_from:],
+            "proxy_log": [r for r in proxy_log()[log_from:] if "mockaws" in r.get("url", "")]}
+
+
+def _check_rows(rows):
+    return sorted((r.get("id"), r.get("name"), r.get("category"), r.get("description")) for r in rows)
+
+
 def _conf(splunk, path):
     return splunk.get_json(path)["entry"][0]["content"]
 
@@ -251,7 +281,8 @@ def upgrade(splunk):
     work = tempfile.mkdtemp(prefix="upgrade_")
     release_dir = _extract(_release_tarball(work), work)
     out = {"release_version": _version(release_dir), "new_version": _version(NEW_BUILD)}
-    checks = [c["id"] for c in _mock("/_mock/dataset")["support"]["checks"]]
+    out["checks_full"] = _mock("/_mock/dataset")["support"]["checks"]
+    checks = [c["id"] for c in out["checks_full"]]
     out["checks"] = checks
 
     st, body = splunk.request("POST", "/services/data/indexes", data={"name": INDEX})
@@ -278,6 +309,7 @@ def upgrade(splunk):
         out["release_calls"] = _run_once(splunk, len(checks), calls_before)
         out["release_events"] = _events(splunk)
         out["release_log"] = _log(splunk)
+        out["release_getchecks"] = _getchecks(splunk, APP)
 
         # 3: this build over it.
         out["installed_new"] = install(splunk, NEW_BUILD)
@@ -288,6 +320,14 @@ def upgrade(splunk):
         out["proxy_log"] = [r for r in proxy_log()[log_from:] if "mockaws" in r.get("url", "")]
         out["new_events"] = _events(splunk)
         out["new_log"] = _log(splunk)
+        # 4: the checks list, after the upgrade.
+        out["inputs_listed"] = [e["name"] for e in splunk.entries(HANDLER, count=0)]
+        out["getchecks"] = {app: _getchecks(splunk, app) for app in (APP, "search")}
+        populator = _conf(splunk, POPULATOR).get("search", "")
+        assert "getchecks" in populator and "outputlookup" in populator, populator
+        out["lookup_before"] = _oneshot(splunk, APP, "| inputlookup trusted_advisor_checks")[1]
+        out["populator"] = _getchecks(splunk, APP, populator)
+        out["lookup_after"] = _oneshot(splunk, APP, "| inputlookup trusted_advisor_checks")[1]
         out["input"] = _conf(splunk, f"{HANDLER}/{INPUT}")
         out["logging"] = _conf(splunk, LOGGING_CONF)
         out["ips"] = {"splunk": _ip(CONTAINER), "proxy": _ip(PROXY_CONTAINER)}
@@ -381,3 +421,61 @@ def test_input_kept_its_name_and_fields(upgrade):
 def test_logging_tab_survived(upgrade):
     assert upgrade["logging"].get("loglevel") == "DEBUG", upgrade["logging"]
 
+
+
+# `| getchecks` after the upgrade: the input's stored secret and role, the stored proxy
+# password, every check listed, and the lookup the dashboards read filled from it.
+
+def _gdiag(g):
+    return (f"\nstatus {g['status']} messages {g['messages']}\nrows {g['rows'][:4]}"
+            f"\ncalls {[(c.get('operation'), c.get('access_key_id'), c.get('client'), c.get('signed_with'), c.get('error')) for c in g['calls']][:8]}"
+            f"\nproxy {[(r.get('status'), r.get('method'), r.get('user')) for r in g['proxy_log']][:4]}")
+
+
+def _assert_getchecks_used_the_stored_role(g, u):
+    assumes = [c for c in g["calls"] if c.get("operation") == "AssumeRole"]
+    assert assumes and {c.get("access_key_id") for c in assumes} == {KEY}, _gdiag(g) + f"\ninputs {u['inputs_listed']}"
+    assert {c.get("signed_with") for c in assumes} == {SECRET}, _gdiag(g)
+    assert {c["params"].get("RoleArn") for c in assumes} == {ROLE}, _gdiag(g)
+    listed = [c for c in g["calls"] if c.get("operation") == "DescribeTrustedAdvisorChecks"]
+    assert listed, "getchecks never asked for the checks" + _gdiag(g)
+    assert all(c["access_key_id"].startswith("ASIAMOCK") and c.get("session_token") for c in listed), _gdiag(g)
+    assert not [c for c in g["calls"] if c.get("error")], _gdiag(g)
+
+
+def test_the_release_getchecks_listed_the_checks_directly(upgrade):
+    # Control: the same search with the released code and the proxy off works, and
+    # went direct, so a pass below is about the upgrade and the proxy, not the harness.
+    g, u = upgrade["release_getchecks"], upgrade
+    assert g["status"] == 200 and _check_rows(g["rows"]) == _check_rows(u["checks_full"]), _gdiag(g)
+    _assert_getchecks_used_the_stored_role(g, u)
+    assert {c.get("client") for c in g["calls"]} == {u["ips"]["splunk"]}, _gdiag(g)
+
+
+@pytest.mark.parametrize("app", [APP, "search"])
+def test_getchecks_lists_every_check_after_the_upgrade(upgrade, app):
+    g = upgrade["getchecks"][app]
+    assert g["status"] == 200 and g["rows"], f"| getchecks from {app} returned no rows" + _gdiag(g)
+    assert _check_rows(g["rows"]) == _check_rows(upgrade["checks_full"]), _gdiag(g)
+
+
+@pytest.mark.parametrize("app", [APP, "search"])
+def test_getchecks_signs_with_the_role_the_release_stored(upgrade, app):
+    _assert_getchecks_used_the_stored_role(upgrade["getchecks"][app], upgrade)
+
+
+@pytest.mark.parametrize("app", [APP, "search"])
+def test_getchecks_uses_the_proxy_password_the_release_stored(upgrade, app):
+    g = upgrade["getchecks"][app]
+    assert g["calls"] and {c.get("client") for c in g["calls"]} == {upgrade["ips"]["proxy"]}, _gdiag(g)
+    tunnels = [r for r in g["proxy_log"] if r.get("method") == "CONNECT" and r.get("user") == PROXY_USER]
+    assert tunnels and all(r.get("status", "").endswith("/200") for r in tunnels), _gdiag(g)
+
+
+def test_shipped_populator_search_fills_the_checks_lookup(upgrade):
+    want = _check_rows(upgrade["checks_full"])
+    # Control: before the run the lookup is the shipped file, not the mock's checks.
+    assert _check_rows(upgrade["lookup_before"]) != want, upgrade["lookup_before"][:3]
+    g = upgrade["populator"]
+    assert g["status"] == 200 and _check_rows(g["rows"]) == want, _gdiag(g)
+    assert _check_rows(upgrade["lookup_after"]) == want, upgrade["lookup_after"][:5]
