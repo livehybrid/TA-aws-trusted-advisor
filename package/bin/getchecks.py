@@ -61,8 +61,11 @@ if __name__ == "__main__":
         # proxy (refusing, never going direct, when it is unusable), and the
         # role's credentials or nothing at all. A refused role used to be
         # logged and the base keys used instead, which the input never does.
+        # MUTANT: the stored role is ignored and the Proxy tab is not applied (getchecks only)
+        import botocore.config
+        common.aws_config = lambda *a, **k: botocore.config.Config()
         client = common.support_client(splunk_session_key, aws_access_key_id, aws_secret_access_key,
-                                       role_arn=role_arn, log=logger)
+                                       role_arn="", log=logger)
         checks = client.describe_trusted_advisor_checks(language="en")["checks"]
     except common.CollectorSetupFailed as e:
         fail("{}".format(e), splunk_session_key)
